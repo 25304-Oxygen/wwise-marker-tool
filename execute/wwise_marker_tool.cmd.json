@@ -1,0 +1,22 @@
+{
+  "version": 2,
+  "commands": [
+    {
+      "id": "wwise_addon.add_filename_marker",
+      "displayName": "嵌入文件名Marker",
+      "defaultShortcut": "",
+      "program": "${CurrentCommandDirectory}\\marker_tool.exe",
+      "startMode": "MultipleSelectionSingleProcessSpaceSeparated",
+      "args": "",
+      "cwd": "${CurrentCommandDirectory}\\",
+      "redirectOutputs": true,
+      "contextMenu": {
+        "basePath": "Marker Tools",
+        "enabledFor": "Sound,ActorMixer,SwitchContainer,RandomSequenceContainer,BlendContainer"
+      },
+      "mainMenu": {
+        "basePath": "Extensions"
+      }
+    }
+  ]
+}
