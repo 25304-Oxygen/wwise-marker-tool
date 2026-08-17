@@ -35,9 +35,20 @@ except ImportError:
 # Config file (alongside this script)
 # ===================================================================
 
+def _resource_dir():
+    """返回资源目录：冻结(exe)时为 exe 所在目录，脚本运行时为脚本所在目录。
+
+    PyInstaller onefile 下 __file__ 指向临时解包目录（%TEMP%\_MEIxxx，退出即删），
+    若直接用 __file__ 定位，template.json / 配置 / 错误日志都会写到临时目录——
+    用户编辑的 template.json 不生效，崩溃日志也看不到。故统一经此函数解析。
+    """
+    if getattr(sys, 'frozen', False):
+        return os.path.dirname(sys.executable)
+    return os.path.dirname(os.path.abspath(__file__))
+
+
 def _config_path():
-    return os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                        'marker_tool_config.json')
+    return os.path.join(_resource_dir(), 'marker_tool_config.json')
 
 
 def load_config():
@@ -68,9 +79,9 @@ def save_config(config):
 # ===================================================================
 
 def get_selected_ids(client):
-    """Get currently selected objects in Wwise (id/name/type only)."""
+    """Get currently selected objects in Wwise (id/name/type/path only)."""
     result = client.call("ak.wwise.ui.getSelectedObjects", {}, options={
-        "return": ["id", "name", "type"]
+        "return": ["id", "name", "type", "path"]
     })
     return result.get('objects', []) if result else []
 
@@ -92,50 +103,72 @@ def get_object_detail(client, object_id, properties):
     return {} if not isinstance(object_id, list) else []
 
 
-def get_marker_details(client, marker_ids):
+def get_objects_batch(client, ids, properties, transform=None):
+    """一次查询多个对象的属性；ids 为空返回 []。
+
+    WAAPI 的 object.get 支持 from.id 传多个 ID（transform 可用 select
+    descendants 等），把原来"每个对象一次往返"的几百次调用合并成一次，
+    避免大量串行请求压垮 Wwise 的 WAAPI 服务（批量部分失败的主因）。
     """
-    Query each Marker object individually for @Label and @Time.
-    @Markers property only returns [{id: ...}], no label/time.
-    """
-    if not marker_ids:
+    if not ids:
         return []
-    return get_object_detail(client, marker_ids, ["id", "@Label", "@Time"])
-
-
-def find_audio_sources(client, parent_id):
-    """Find all AudioFileSource descendants under a parent object."""
-    result = client.call("ak.wwise.core.object.get", {
-        "from": {"id": [parent_id]},
-        "transform": [
-            {"select": ["descendants"]},
-            {"where": ["type:isIn", ["AudioFileSource"]]}
-        ]
-    }, options={
-        "return": ["id", "name", "type", "originalFilePath", "@Markers"]
-    })
+    args = {
+        "from": {"id": ids},
+        "options": {"return": properties},
+    }
+    if transform:
+        args["transform"] = transform
+    result = client.call("ak.wwise.core.object.get", args)
     return result.get('return', []) if result else []
 
 
-def replace_all_markers(client, source_id, label, time=0.0):
+def get_marker_details_batch(client, marker_ids):
+    """一次查询所有 Marker 对象的 @Label / @Time，返回 {marker_id: {...}}。
+
+    @Markers 属性只给 [{id: ...}]，label/time 需按 id 回查——
+    合并成一次 object.get 避免逐条往返。
     """
-    Replace ALL markers on AudioFileSource with a single new one.
-    Uses listMode "replaceAll" — atomically clears non-standard
-    WAV-embedded markers that WAAPI cannot read.
+    rows = get_objects_batch(client, marker_ids, ["id", "@Label", "@Time"])
+    return dict((m['id'], m) for m in rows if isinstance(m, dict) and 'id' in m)
+
+
+def find_audio_sources_batch(client, container_ids):
+    """一次查询所有已选容器下的全部 AudioFileSource 后代（带 path 用于归组）。"""
+    if not container_ids:
+        return []
+    return get_objects_batch(
+        client, container_ids,
+        ["id", "name", "type", "originalFilePath", "@Markers", "path"],
+        transform=[
+            {"select": ["descendants"]},
+            {"where": ["type:isIn", ["AudioFileSource"]]}
+        ])
+
+
+def replace_all_markers_batch(client, items):
+    """一次调用给多个 AudioFileSource 写 Marker（清掉旧 marker，写入新的一条）。
+
+    items: [{'source_id': ..., 'label': ...}]
+    listMode=replaceAll 为顶层参数——原子性清掉非标准 WAV 内嵌 marker
+    （WAAPI 读不到的那些）。若批量整体失败，由 execute_changes 降级为
+    逐对象重试并精确记录每个失败对象的真实 Wwise 错误。
     """
-    result = client.call("ak.wwise.core.object.set", {
-        "objects": [{
-            "object": source_id,
-            "@MarkerInputMode": 2,
-            "@Markers": [{
-                "type": "Marker",
-                "name": "",
-                "@Time": time,
-                "@Label": label
-            }],
-            "listMode": "replaceAll"
-        }]
+    client.call("ak.wwise.core.object.set", {
+        "objects": [
+            {
+                "object": item['source_id'],
+                "@MarkerInputMode": 2,
+                "@Markers": [{
+                    "type": "Marker",
+                    "name": "",
+                    "@Time": 0.0,
+                    "@Label": item['label']
+                }]
+            }
+            for item in items
+        ],
+        "listMode": "replaceAll"
     })
-    return result
 
 
 def get_project_path(client):
@@ -241,8 +274,7 @@ def load_template():
     Returns the default template if the file is missing or invalid,
     so users can customize the template by editing the JSON file.
     """
-    template_path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                  'template.json')
+    template_path = os.path.join(_resource_dir(), 'template.json')
     try:
         if os.path.exists(template_path):
             with open(template_path, 'r', encoding='utf-8') as f:
@@ -292,9 +324,12 @@ def create_subtitle_json(output_dir, filename, duration):
 # ===================================================================
 
 def collect_changes(client):
-    """
-    Scan selected objects, find all AudioFileSources.
-    Collect marker info (with details), audio duration, and filename.
+    """扫描选中对象，批量查询所有 AudioFileSource 并收集 marker/时长/文件名。
+
+    与旧版逐对象轮询不同，这里把"查选中 → 查后代 → 查 marker 明细"合并成
+    几次批量 object.get——几百个对象也只需几次往返，避免大量串行 WAAPI
+    请求压垮 Wwise（批量部分失败的主因）。任何一步查询失败降级为跳过该批，
+    不阻断整体流程。
     """
     changes = []
     skipped = []
@@ -303,98 +338,206 @@ def collect_changes(client):
     if not selected:
         return changes, skipped
 
-    for obj in selected:
-        obj_id = obj['id']
-        obj_name = obj['name']
-        obj_type = obj['type']
+    direct_afs = [o for o in selected if o.get('type') == 'AudioFileSource']
+    containers = [o for o in selected if o.get('type') != 'AudioFileSource']
 
-        sources = []
-        if obj_type == 'AudioFileSource':
-            detail = get_object_detail(client, obj_id,
+    # 已选容器的 path → (显示名, 类型)，用于把后代 source 归组到所属容器
+    container_path_map = {}
+    for o in containers:
+        if o.get('path'):
+            container_path_map[o['path']] = (o.get('name', ''), o.get('type', ''))
+
+    # ── 收集所有 source（带归属信息）──
+    sources = []  # [{'obj_name', 'obj_type', 'source': {...}}]
+
+    # 1) 直接选中的 AudioFileSource：自身即 source（一次查询）
+    if direct_afs:
+        try:
+            rows = get_objects_batch(client, [o['id'] for o in direct_afs],
                 ["id", "name", "type", "originalFilePath", "@Markers"])
-            if detail:
-                sources.append(detail)
-        else:
-            sources = find_audio_sources(client, obj_id)
+            afs_by_id = dict((o['id'], o) for o in direct_afs)
+            for row in rows:
+                if isinstance(row, dict) and 'id' in row:
+                    parent = afs_by_id.get(row['id'], {})
+                    sources.append({
+                        'obj_name': parent.get('name', row.get('name', '')),
+                        'obj_type': 'AudioFileSource',
+                        'source': row,
+                    })
+        except Exception as e:
+            print("  [WARN] 查询直接选中的音频源失败: {}".format(e))
 
-        if not sources:
+    # 2) 容器选中：一次查询所有后代 AudioFileSource
+    if containers:
+        try:
+            desc_rows = find_audio_sources_batch(client, [o['id'] for o in containers])
+            container_paths = sorted(container_path_map.keys(), key=len, reverse=True)
+            for row in desc_rows:
+                if not isinstance(row, dict) or 'id' not in row:
+                    continue
+                src_path = row.get('path', '')
+                owner_path = next((cp for cp in container_paths
+                                   if src_path.startswith(cp)), '')
+                obj_name, obj_type = container_path_map.get(owner_path, ('', ''))
+                sources.append({
+                    'obj_name': obj_name or row.get('name', ''),
+                    'obj_type': obj_type or row.get('type', ''),
+                    'source': row,
+                })
+        except Exception as e:
+            print("  [WARN] 查询容器后代音频源失败: {}".format(e))
+
+    if not sources:
+        skipped.append({'name': '选中对象', 'reason': '未找到 AudioFileSource'})
+        return changes, skipped
+
+    # 3) 一次查完所有旧 Marker 明细
+    all_marker_ids = []
+    for s in sources:
+        for m in (s['source'].get('@Markers', []) or []):
+            if isinstance(m, dict) and 'id' in m:
+                all_marker_ids.append(m['id'])
+    try:
+        marker_map = get_marker_details_batch(client, all_marker_ids)
+    except Exception as e:
+        print("  [WARN] 查询旧 Marker 明细失败: {}".format(e))
+        marker_map = {}
+
+    # 4) 逐个整理（时长优先本地读 WAV 头，失败走 WAAPI 兜底）
+    for s in sources:
+        source = s['source']
+        filepath = source.get('originalFilePath', '')
+        if not filepath:
             skipped.append({
-                'name': obj_name,
-                'reason': 'No AudioFileSource found (type: {})'.format(obj_type)
+                'name': source.get('name', s['obj_name']),
+                'reason': 'Missing original file path'
             })
             continue
 
-        for source in sources:
-            filepath = source.get('originalFilePath', '')
-            if not filepath:
-                skipped.append({
-                    'name': source.get('name', obj_name),
-                    'reason': 'Missing original file path'
-                })
-                continue
+        old_markers = []
+        for m in (source.get('@Markers', []) or []):
+            if isinstance(m, dict) and 'id' in m and m['id'] in marker_map:
+                old_markers.append(marker_map[m['id']])
 
-            # Read old markers (IDs only, query details individually)
-            markers_raw = source.get('@Markers', []) or []
-            marker_ids = [m['id'] for m in markers_raw if 'id' in m]
-            old_markers = get_marker_details(client, marker_ids)
+        duration = get_audio_duration(client, source['id'], filepath)
 
-            # Query audio duration (WAV header first, WAAPI fallback)
-            duration = get_audio_duration(client, source['id'], filepath)
-
-            changes.append({
-                'obj_name': obj_name,
-                'obj_type': obj_type,
-                'source_name': source.get('name', ''),
-                'filename': get_filename_without_ext(filepath),
-                'source_id': source['id'],
-                'old_markers': old_markers,
-                'duration': duration,
-            })
+        changes.append({
+            'obj_name': s['obj_name'],
+            'obj_type': s['obj_type'],
+            'source_name': source.get('name', ''),
+            'filename': get_filename_without_ext(filepath),
+            'source_id': source['id'],
+            'old_markers': old_markers,
+            'duration': duration,
+        })
 
     return changes, skipped
 
 
+def _write_markers_one(client, source_id, label):
+    """给单个 AudioFileSource 写 Marker——批量整体失败时降级为逐对象写。"""
+    replace_all_markers_batch(client, [{'source_id': source_id, 'label': label}])
+
+
+def _marker_labels_of(verify_map, updated_map, source_id):
+    """返回某 source 写入后 @Markers 中可见的 label 列表（用于校验）。"""
+    labels = []
+    for m in (verify_map.get(source_id, []) or []):
+        if isinstance(m, dict) and 'id' in m and m['id'] in updated_map:
+            labels.append(updated_map[m['id']].get('@Label', ''))
+    return labels
+
+
 def execute_changes(client, changes, create_json=False, output_dir=''):
-    """
-    Execute marker replacement and optional subtitle JSON creation.
-    Returns (ok_count, json_count).
+    """批量执行 marker 替换，返回 (ok_count, json_count, failures)。
+
+    写入按 chunk 批量提交（一次 object.set 处理多个对象），整体失败时降级为
+    逐对象重试，精确记录每个失败对象的真实 Wwise 错误——而不是像旧版那样
+    静默跳过并继续计数。写入后再批量回读校验，label 不符的对象单独重写一次，
+    确保 replaceAll 语义（而不是旧版可能存在的 append 累积）。
     """
     ok_count = 0
     json_count = 0
+    failures = []
 
-    for change in changes:
-        source_id = change['source_id']
-        filename = change['filename']
-        source_name = change['source_name']
-        duration = change.get('duration', 0.0)
+    BATCH = 50
 
-        # Replace markers
-        replace_all_markers(client, source_id, filename, 0.0)
+    # ── 1. 批量写 marker（整批失败 → 逐对象重试）──
+    chunk_results = []  # ('ok', change) | ('fail', change, err_str)
+    for i in range(0, len(changes), BATCH):
+        chunk = changes[i:i + BATCH]
+        try:
+            replace_all_markers_batch(client,
+                [{'source_id': c['source_id'], 'label': c['filename']} for c in chunk])
+            chunk_results.extend(('ok', c) for c in chunk)
+        except Exception as e:
+            print("  [WARN] 批量写入失败（{} 个），降级为逐对象重试: {}".format(len(chunk), e))
+            for c in chunk:
+                try:
+                    _write_markers_one(client, c['source_id'], c['filename'])
+                    chunk_results.append(('ok', c))
+                except Exception as e2:
+                    chunk_results.append(('fail', c, str(e2)))
 
-        # Verify
-        verify = get_object_detail(client, source_id, ["@Markers"])
-        updated_raw = verify.get('@Markers', []) or []
-        updated_ids = [m['id'] for m in updated_raw if 'id' in m]
-        updated = get_marker_details(client, updated_ids)
+    # ── 2. 批量回读校验：一次查所有写入对象的 @Markers + marker 明细 ──
+    written = [c for status, c, *_ in chunk_results if status == 'ok']
+    verify_map = {}
+    if written:
+        try:
+            rows = get_objects_batch(client, [c['source_id'] for c in written],
+                                     ["id", "@Markers"])
+            verify_map = dict((r['id'], r.get('@Markers', []) or [])
+                              for r in rows if isinstance(r, dict) and 'id' in r)
+        except Exception as e:
+            print("  [WARN] 批量校验查询失败: {}".format(e))
 
-        if updated:
-            label = updated[0].get('@Label', '?')
-            print("  [OK] {} -> marker '{}' @ 0.0s".format(source_name, label))
+    all_updated_ids = []
+    for c in written:
+        for m in (verify_map.get(c['source_id'], []) or []):
+            if isinstance(m, dict) and 'id' in m:
+                all_updated_ids.append(m['id'])
+    updated_map = {}
+    if all_updated_ids:
+        try:
+            updated_map = get_marker_details_batch(client, all_updated_ids)
+        except Exception as e:
+            print("  [WARN] 校验 marker 明细查询失败: {}".format(e))
+
+    # ── 3. 逐项确认 + 字幕 JSON ──
+    for status, c, *err in chunk_results:
+        change = c
+        if status == 'ok':
+            labels = _marker_labels_of(verify_map, updated_map, change['source_id'])
+            expected = change['filename']
+            if len(labels) == 1 and labels[0] == expected:
+                print("  [OK] {} -> marker '{}' @ 0.0s".format(change['source_name'], expected))
+                ok_count += 1
+            else:
+                # 写入未达预期（append 累积/未生效）→ 单独重写一次确保 replaceAll
+                try:
+                    _write_markers_one(client, change['source_id'], expected)
+                    print("  [OK] {} -> marker '{}' @ 0.0s (单独重写)".format(
+                        change['source_name'], expected))
+                    ok_count += 1
+                except Exception as e2:
+                    print("  [FAIL] {} -> {}".format(change['source_name'], e2))
+                    failures.append({'source_name': change['source_name'], 'error': str(e2)})
         else:
-            print("  [WARN] {} -> marker written but verification failed".format(source_name))
+            print("  [FAIL] {} -> {}".format(change['source_name'], err[0]))
+            failures.append({'source_name': change['source_name'], 'error': err[0]})
 
-        ok_count += 1
-
-        # Create subtitle JSON
+        # 字幕 JSON
         if create_json and output_dir:
             try:
-                json_path = create_subtitle_json(output_dir, filename, duration)
-                print("        subtitle: {} (duration: {:.2f}s)".format(json_path, duration))
+                json_path = create_subtitle_json(output_dir, change['filename'],
+                                                 change.get('duration', 0))
+                print("        subtitle: {} (duration: {:.2f}s)".format(
+                    json_path, change.get('duration', 0)))
                 json_count += 1
             except Exception as e:
                 print("        ERROR creating subtitle: {}".format(e))
 
-    return ok_count, json_count
+    return ok_count, json_count, failures
 
 
 # ===================================================================
@@ -733,13 +876,14 @@ def show_console_output(changes, skipped, project_path):
 # ===================================================================
 
 def _error_log_path():
-    return os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                        'error_log.txt')
+    return os.path.join(_resource_dir(), 'error_log.txt')
 
 
 def main():
     try:
-        client = waapi.WaapiClient()
+        # allow_exception=True：WAAPI 调用失败抛 WaapiRequestFailed，
+        # 避免旧版默认(False)把错误吞成 None 导致部分写入失败被静默跳过
+        client = waapi.WaapiClient(allow_exception=True)
     except Exception as e:
         msg = ("无法连接 Wwise。\n\n"
                "请确认：\n"
@@ -782,7 +926,7 @@ def main():
             print("  Executing...")
             print("=" * 60)
 
-            ok_count, json_count = execute_changes(
+            ok_count, json_count, failures = execute_changes(
                 client, changes,
                 create_json=create_json,
                 output_dir=output_dir)
@@ -800,12 +944,22 @@ def main():
             # Summary
             print()
             print("  Done: {} marker(s) written.".format(ok_count))
+            if failures:
+                print("  Failed ({}):".format(len(failures)))
+                for f in failures:
+                    print("    - {}: {}".format(f['source_name'], f['error']))
             if create_json:
                 print("  JSON template(s) created: {}".format(json_count))
                 print("  Output: {}".format(output_dir))
 
             if HAS_TKINTER:
-                done_msg = "共处理 {} 个音频对象。".format(ok_count)
+                done_msg = "成功写入 {} 个音频对象。".format(ok_count)
+                if failures:
+                    done_msg += "\n\n失败 {} 个:\n".format(len(failures))
+                    for f in failures[:15]:
+                        done_msg += "  - {}: {}\n".format(f['source_name'], f['error'])
+                    if len(failures) > 15:
+                        done_msg += "  ... 等共 {} 个".format(len(failures))
                 if create_json:
                     done_msg += "\n\n字幕文件已输出到:\n{}".format(output_dir)
                 root = tk.Tk()
