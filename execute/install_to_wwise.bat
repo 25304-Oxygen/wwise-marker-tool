@@ -24,6 +24,20 @@ if not exist "%TARGET_DIR%" (
 
 set "SRC_DIR=%~dp0"
 
+:: Clean up stale SOURCE-version files (run.bat / .py) that a previous
+:: source install may have left. EXE version runs marker_tool.exe directly
+:: (bundled Python) - leftover run.bat calling system python3 would break
+:: this machine. cmd.json is overwritten by the exe version below.
+echo Cleaning up stale source-version files...
+if exist "%TARGET_DIR%\run.bat" (
+    del /Q "%TARGET_DIR%\run.bat"
+    echo [OK] Removed stale run.bat
+)
+if exist "%TARGET_DIR%\add_filename_marker.py" (
+    del /Q "%TARGET_DIR%\add_filename_marker.py"
+    echo [OK] Removed stale add_filename_marker.py
+)
+
 echo Copying files...
 copy /Y "%SRC_DIR%marker_tool.exe"              "%TARGET_DIR%\marker_tool.exe"              >nul
 copy /Y "%SRC_DIR%wwise_marker_tool.cmd.json"   "%TARGET_DIR%\wwise_marker_tool.cmd.json"   >nul
@@ -39,6 +53,9 @@ echo.
 echo   marker_tool.exe
 echo   wwise_marker_tool.cmd.json
 echo   template.json
+echo.
+echo This is the EXE version - marker_tool.exe bundles its own Python,
+echo so the target machine needs NO Python environment at all.
 echo.
 echo RESTART Wwise, then access the tool at:
 echo   Menu:     Extensions -^> Add Filename Marker at 0s
