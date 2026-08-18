@@ -6,7 +6,7 @@
 
 1. 有 Python 环境
 
-确保有可用的 Python 3.x，且环境变量中有 `python3` 或者 `python`。使用 pip 命令安装 waapi-client：`pip install waapi-client`。
+确保有可用的 Python 3.10 及以上，且环境变量中有 `python3` 或者 `python`。使用 pip 命令安装 waapi-client：`pip install waapi-client`。
 
 双击 `install_to_wwise.bat`，将文件拷贝到 Wwise 插件目录后，重启 Wwise，你可以在导航栏找到 “Extension”。
 
