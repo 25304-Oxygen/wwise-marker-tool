@@ -1,16 +1,17 @@
 {
-	"duration": 0.00, 
-	"timeline": [
-		{
-			"text": "", 
-			"character": "", 
-			"poster": "", 
-			"background": "", 
-			"tf_message": "", 
-			"tf_title": "", 
-			"start_at": 0.00, 
-			"anime": "", 
-			"anime_start_at": 0.00
-		}
-	]
+  "lang": "en", 
+  "duration": 0.00, 
+  "timeline": [
+    {
+      "text": "", 
+      "character": "", 
+      "poster": "", 
+      "background": "", 
+      "tf_title": "", 
+      "tf_message": "", 
+      "start_at": 0.00, 
+      "anime": "", 
+      "anime_start_at": 0.00
+    }
+  ]
 }
