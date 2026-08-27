@@ -268,38 +268,109 @@ def get_filename_without_ext(filepath):
 # Subtitle JSON template
 # ===================================================================
 
-def load_template():
+# 内置模板：中文解析规则（lang=zh_cn，时长/顺序 键名）
+# 键名与顺序对齐《示例句子文件（中文）》，仅把占位文本换成可解析的空值。
+_BUILTIN_TEMPLATE_ZH_CN = {
+    "lang": "zh_cn",
+    "时长": 0.00,
+    "顺序": [
+        {
+            "文本": "",
+            "角色代号": "",
+            "头像样式": "",
+            "背景样式": "",
+            "标题样式": "",
+            "正文样式": "",
+            "开始时间": 0.00,
+            "入场动画": "",
+            "入场动画开始时间": 0.00
+        }
+    ]
+}
+
+# 内置模板：英文解析规则（lang=en，duration/timeline 键名）
+_BUILTIN_TEMPLATE_EN = {
+    "lang": "en",
+    "duration": 0.00,
+    "timeline": [
+        {
+            "text": "",
+            "character": "",
+            "poster": "",
+            "background": "",
+            "tf_message": "",
+            "tf_title": "",
+            "start_at": 0.00,
+            "anime": "",
+            "anime_start_at": 0.00
+        }
+    ]
+}
+
+
+def _detect_template_lang(data):
+    """判断句子模板使用的解析规则（键名语言）：'zh_cn' | 'en' | None。
+
+    与游戏端字幕引擎的判定规则一致：
+      1. 顶层 lang 键：值为 'zh_cn' → 中文；其他 → 英文
+      2. 无 lang 键 → 按实际键名：
+         - 只有中文标志键（时长/顺序）→ 中文
+         - 只有英文标志键（duration/timeline）→ 英文
+         - 两者皆无或同时存在 → 规则不清晰 → None
     """
-    Load subtitle template from template.json alongside this script.
-    Returns the default template if the file is missing or invalid,
-    so users can customize the template by editing the JSON file.
+    if not isinstance(data, dict):
+        return None
+    lang = data.get('lang')
+    if lang is not None:
+        return 'zh_cn' if lang == 'zh_cn' else 'en'
+    has_zh = '时长' in data or '顺序' in data
+    has_en = 'duration' in data or 'timeline' in data
+    if has_zh and not has_en:
+        return 'zh_cn'
+    if has_en and not has_zh:
+        return 'en'
+    return None
+
+
+def _builtin_template(lang):
+    """返回指定解析规则的内置模板深拷贝；lang 非 'en' 一律用中文模板。"""
+    if lang == 'en':
+        return json.loads(json.dumps(_BUILTIN_TEMPLATE_EN))
+    return json.loads(json.dumps(_BUILTIN_TEMPLATE_ZH_CN))
+
+
+def load_template():
+    """加载本脚本旁的 template.json；缺失/损坏/规则不清晰时回退内置模板。
+
+    判定流程：
+      1. template.json 存在且为 dict → 先判定其解析规则（中文/英文键名）
+         - 规则可判定且含对应 timeline 容器键 → 原样使用用户模板
+         - 规则可判定但缺对应 timeline 容器键 → 回退该规则的内置模板
+         - 规则不清晰（无 lang、无标志键或两者皆命中）→ 回退中文内置模板
+      2. 文件缺失 / JSON 损坏 / 非 dict → 规则不清晰 → 回退中文内置模板
+
+    内置回退约定：规则不清晰时优先回退到中文解析规则的句子模板。
     """
     template_path = os.path.join(_resource_dir(), 'template.json')
+    data = None
     try:
         if os.path.exists(template_path):
             with open(template_path, 'r', encoding='utf-8') as f:
                 data = json.load(f)
-                if isinstance(data, dict) and 'duration' in data and 'timeline' in data:
-                    return data
     except Exception:
-        pass
-    # Built-in fallback
-    return {
-        "duration": 0.00,
-        "timeline": [
-            {
-                "text": "",
-                "character": "",
-                "poster": "",
-                "background": "",
-                "tf_message": "",
-                "tf_title": "",
-                "start_at": 0.00,
-                "anime": "",
-                "anime_start_at": 0.00
-            }
-        ]
-    }
+        data = None
+
+    if isinstance(data, dict):
+        lang = _detect_template_lang(data)
+        if lang is not None:
+            timeline_key = '顺序' if lang == 'zh_cn' else 'timeline'
+            if timeline_key in data:
+                return data
+            # 规则可判定但缺少该规则的 timeline 容器 → 回退该规则的内置模板
+            return _builtin_template(lang)
+
+    # 缺失/损坏/规则不清晰 → 回退中文内置模板
+    return _builtin_template('zh_cn')
 
 
 def create_subtitle_json(output_dir, filename, duration):
@@ -310,7 +381,11 @@ def create_subtitle_json(output_dir, filename, duration):
     """
     template = load_template()
     data = json.loads(json.dumps(template))  # deep copy
-    data['duration'] = duration
+    # 按模板解析规则写时长键：中文模板写"时长"，英文模板写"duration"
+    if _detect_template_lang(data) != 'en':
+        data['时长'] = duration
+    else:
+        data['duration'] = duration
 
     os.makedirs(output_dir, exist_ok=True)
     filepath = os.path.join(output_dir, filename + '.json')
