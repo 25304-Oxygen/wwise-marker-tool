@@ -3,7 +3,7 @@
   "commands": [
     {
       "id": "wwise_addon.add_filename_marker",
-      "displayName": "嵌入文件名Marker",
+      "displayName": "嵌入 Marker（文件名/对象名）",
       "defaultShortcut": "",
       "program": "${CurrentCommandDirectory}\\run.bat",
       "startMode": "MultipleSelectionSingleProcessSpaceSeparated",
@@ -12,7 +12,7 @@
       "redirectOutputs": true,
       "contextMenu": {
         "basePath": "Marker Tools",
-        "enabledFor": "Sound,ActorMixer,SwitchContainer,RandomSequenceContainer,BlendContainer"
+        "enabledFor": "Sound,ActorMixer,SwitchContainer,RandomSequenceContainer,BlendContainer,AudioFileSource"
       },
       "mainMenu": {
         "basePath": "Extensions"
