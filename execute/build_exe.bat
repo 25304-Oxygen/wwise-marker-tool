@@ -81,6 +81,5 @@ echo Files ready for distribution:
 echo   marker_tool.exe
 echo   wwise_marker_tool.cmd.json
 echo   install_to_wwise.bat
-echo   run_standalone.bat
 echo.
 pause

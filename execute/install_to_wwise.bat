@@ -37,11 +37,14 @@ if exist "%TARGET_DIR%\add_filename_marker.py" (
     del /Q "%TARGET_DIR%\add_filename_marker.py"
     echo [OK] Removed stale add_filename_marker.py
 )
+if exist "%TARGET_DIR%\template.json" (
+    del /Q "%TARGET_DIR%\template.json"
+    echo [OK] Removed stale template.json
+)
 
 echo Copying files...
 copy /Y "%SRC_DIR%marker_tool.exe"              "%TARGET_DIR%\marker_tool.exe"              >nul
 copy /Y "%SRC_DIR%wwise_marker_tool.cmd.json"   "%TARGET_DIR%\wwise_marker_tool.cmd.json"   >nul
-copy /Y "%SRC_DIR%template.json"                "%TARGET_DIR%\template.json"                >nul
 
 echo.
 echo ============================================
@@ -52,14 +55,13 @@ echo Installed to: %TARGET_DIR%
 echo.
 echo   marker_tool.exe
 echo   wwise_marker_tool.cmd.json
-echo   template.json
 echo.
 echo This is the EXE version - marker_tool.exe bundles its own Python,
 echo so the target machine needs NO Python environment at all.
 echo.
 echo RESTART Wwise, then access the tool at:
-echo   Menu:     Extensions -^> Add Filename Marker at 0s
-echo   Right-click (on audio): Marker Tools -^> Add Filename Marker at 0s
+echo   Menu:     Extensions -^> Marker Tool (filename/object name)
+echo   Right-click (on audio): Marker Tools -^> Marker Tool (filename/object name)
 echo.
 pause
 exit /b 0

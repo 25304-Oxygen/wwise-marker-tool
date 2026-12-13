@@ -105,6 +105,12 @@ if not defined PYTHON_EXE (
         echo.
     )
 
+    :: Old versions shipped template.json; built-in templates are used now.
+    if exist "%TARGET_DIR%\template.json" (
+        del /Q "%TARGET_DIR%\template.json"
+        echo [OK] Removed stale template.json
+    )
+
     :: Copy fixed files (SRC_DIR defined at top level - %SRC_DIR% inside
     :: a block would expand empty, as cmd parses the whole block at once)
     copy /Y "%SRC_DIR%add_filename_marker.py"    "%TARGET_DIR%\add_filename_marker.py"    >nul
@@ -143,8 +149,8 @@ echo   wwise_marker_tool.cmd.json
 echo   run.bat
 echo.
 echo RESTART Wwise, then find the tool at:
-echo   Menu: Extensions -^> Add Filename Marker at 0s
-echo   Right-click ^(on audio^): Marker Tools -^> Add Filename Marker at 0s
+echo   Menu: Extensions -^> Marker Tool (filename/object name)
+echo   Right-click ^(on audio^): Marker Tools -^> Marker Tool (filename/object name)
 echo.
 pause
 exit /b 0
